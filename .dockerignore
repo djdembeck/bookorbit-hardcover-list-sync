@@ -1,0 +1,16 @@
+.git
+.github
+tests
+docs
+*.md
+.env
+.env.example
+__pycache__
+*.py[cod]
+/data
+*.sqlite3*
+compose.yaml
+Dockerfile
+.dockerignore
+.gitignore
+pyproject.toml

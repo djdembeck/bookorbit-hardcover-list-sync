@@ -1,0 +1,25 @@
+services:
+  bookorbit-hardcover-list-sync:
+    image: ${IMAGE:-ghcr.io/example/bookorbit-hardcover-list-sync:latest}
+    env_file: .env
+    volumes:
+      - sync-state:/data
+    networks:
+      - bookorbit_default
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    healthcheck:
+      test: ["CMD", "python", "-m", "app", "--healthcheck"]
+      interval: 5m
+      timeout: 10s
+      start_period: 30s
+      retries: 3
+
+volumes:
+  sync-state:
+
+networks:
+  bookorbit_default:
+    external: true
