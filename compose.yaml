@@ -1,6 +1,7 @@
 services:
   bookorbit-hardcover-list-sync:
-    image: ${IMAGE:-ghcr.io/example/bookorbit-hardcover-list-sync:latest}
+    image: ${IMAGE:-bookorbit-hardcover-list-sync:latest}
+    build: .
     env_file: .env
     volumes:
       - sync-state:/data

@@ -32,10 +32,10 @@ When a match is ambiguous, the service skips the book and reports it. It never g
 4. Start the service with Docker Compose:
 
 ```bash
-docker compose up -d
+docker compose up -d --build
 ```
 
-The service reads `.env` automatically. It writes its state to a Docker volume named `sync-state`.
+The service reads `.env` automatically. It writes its state to a Docker volume named `sync-state`. To use a prebuilt image instead, set `IMAGE` in `.env` and run `docker compose up -d`.
 
 ## Configuration
 
