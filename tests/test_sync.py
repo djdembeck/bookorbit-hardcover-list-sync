@@ -1,12 +1,15 @@
 """Sync engine tests: collection plans, want-to-read safety, dry-run purity."""
 
 import tempfile
+import threading
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from app.bookorbit import Collection
 from app.config import build_config
 from app.hardcover import SourceList
+from app.matching import MatchResolver
 from app.state import StateStore
 from app.sync import SyncEngine
 from tests.fixtures import (
@@ -234,7 +237,13 @@ class WantToReadTests(unittest.TestCase):
     def tearDown(self) -> None:
         self._tmp.cleanup()
 
-    def _engine(self, bookorbit: FakeBookOrbit, hardcover: FakeHardcover, **overrides: str) -> tuple[SyncEngine, StateStore]:
+    def _engine(
+        self,
+        bookorbit: FakeBookOrbit,
+        hardcover: FakeHardcover,
+        stop_event: threading.Event | None = None,
+        **overrides: str,
+    ) -> tuple[SyncEngine, StateStore]:
         config = build_config(
             {
                 "HARDCOVER_TOKEN": "token",
@@ -246,7 +255,7 @@ class WantToReadTests(unittest.TestCase):
             }
         )
         state = StateStore(config.state_db)
-        return SyncEngine(config, hardcover, bookorbit, state), state
+        return SyncEngine(config, hardcover, bookorbit, state, stop_event=stop_event), state
 
     def test_add_want_to_read_when_unread(self) -> None:
         book = local_book(1, "Dune", read_status="unread")
@@ -338,6 +347,76 @@ class WantToReadTests(unittest.TestCase):
         report = engine.run()
         self.assertTrue(report.want_to_read.get("skipped"))
         self.assertEqual(bookorbit.mutations, [])
+
+    def test_interrupted_matching_skips_writes_and_keeps_managed(self) -> None:
+        stop = threading.Event()
+
+        class StopAfterFirstResolver(MatchResolver):
+            def resolve_user_book(self, row):
+                result = super().resolve_user_book(row)
+                stop.set()
+                return result
+
+        hardcover = FakeHardcover(
+            lists=(SourceList(id=7, name="Reading List"),),
+            list_rows={7: ()},
+            want_to_read=(
+                user_book_row(20, source_book(200, "Dune")),
+                user_book_row(21, source_book(201, "Dune Messiah")),
+            ),
+        )
+        bookorbit = FakeBookOrbit(
+            collections=(Collection(id=50, name="Reading List", is_owner=True, book_count=0),),
+            local_books=(
+                local_book(1, "Dune", read_status="want_to_read"),
+                local_book(2, "Dune Messiah", read_status="want_to_read"),
+            ),
+        )
+        engine, state = self._engine(bookorbit, hardcover, stop_event=stop)
+        connection = state.open()
+        state.record_managed(connection, 1, 20, "want_to_read")
+        state.record_managed(connection, 2, 21, "want_to_read")
+        connection.close()
+        with mock.patch("app.sync.MatchResolver", StopAfterFirstResolver):
+            report = engine.run()
+        self.assertTrue(report.want_to_read.get("skipped"))
+        self.assertEqual(bookorbit.mutations, [])
+        connection = state.open()
+        self.assertIsNotNone(state.get_managed(connection, 1))
+        self.assertIsNotNone(state.get_managed(connection, 2))
+        connection.close()
+
+    def test_ambiguous_match_preserves_status_and_managed_record(self) -> None:
+        hardcover = FakeHardcover(
+            lists=(SourceList(id=7, name="Reading List"),),
+            list_rows={7: ()},
+            want_to_read=(
+                user_book_row(20, source_book(200, "Dune")),
+                user_book_row(21, source_book(201, "Duplicate Title")),
+            ),
+        )
+        bookorbit = FakeBookOrbit(
+            collections=(Collection(id=50, name="Reading List", is_owner=True, book_count=0),),
+            local_books=(
+                local_book(1, "Dune", read_status="want_to_read"),
+                local_book(2, "Duplicate Title", read_status="want_to_read"),
+                local_book(3, "Duplicate Title", read_status="unread"),
+            ),
+        )
+        engine, state = self._engine(bookorbit, hardcover)
+        connection = state.open()
+        state.record_managed(connection, 1, 20, "want_to_read")
+        state.record_managed(connection, 2, 21, "want_to_read")
+        connection.close()
+        report = engine.run()
+        self.assertEqual(bookorbit.mutations, [])
+        self.assertEqual([entry["hardcover_user_book_id"] for entry in report.want_to_read["unmatched"]], [21])
+        self.assertIn("ambiguous", report.want_to_read["unmatched"][0]["reason"])
+        connection = state.open()
+        managed = state.get_managed(connection, 2)
+        self.assertIsNotNone(managed)
+        self.assertEqual(managed.hardcover_user_book_id, 21)  # type: ignore[union-attr]
+        connection.close()
 
 
 if __name__ == "__main__":
