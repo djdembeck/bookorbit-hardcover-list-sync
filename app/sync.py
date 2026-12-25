@@ -363,6 +363,9 @@ class SyncEngine:
         report: SyncReport,
         connection: Any,
     ) -> None:
+        if self._stopped():
+            report.want_to_read = {"skipped": True, "reason": "stopped before Want to Read matching"}
+            return
         rows = self._hardcover.get_want_to_read_rows(user_id)
         plan = StatusPlan()
 
@@ -391,9 +394,17 @@ class SyncEngine:
             if result.method:
                 plan.match_methods[book.id] = result.method
 
+        if self._stopped():
+            # Interrupted matching is incomplete evidence: an unvisited row has
+            # not left Hardcover. Skip all Want to Read writes and managed state.
+            report.want_to_read = {"skipped": True, "reason": "stopped during Want to Read matching"}
+            return
+
+        unresolved_user_book_ids = {row.id for row, _reason in plan.unmatched}
+
         # Clear service-applied want-to-read for books that left Hardcover.
         # In dry-run, plan and report only; never mutate managed state.
-        for book_id, _managed_record in managed.items():
+        for book_id, managed_record in managed.items():
             book = local_by_id.get(book_id)
             if book is None:
                 plan.stale_managed.append(book_id)
@@ -401,6 +412,10 @@ class SyncEngine:
                     self._state.forget_managed(connection, book_id)
                 continue
             if book_id in matched_book_ids:
+                continue
+            if managed_record.hardcover_user_book_id in unresolved_user_book_ids:
+                # The source row is still on Hardcover but did not resolve this
+                # run; preserve the status and managed record, ambiguity is reported above.
                 continue
             if book.read_status == "want_to_read":
                 plan.clears.append((book_id, book, "left Hardcover Want to Read"))
